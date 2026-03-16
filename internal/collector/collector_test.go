@@ -60,10 +60,10 @@ func TestBuildPointMapsFieldsAndTags(t *testing.T) {
 	if gotFields["pm02"] != float64(7.67) {
 		t.Fatalf("unexpected pm02 field: %#v", gotFields["pm02"])
 	}
-	if gotFields["wifi"] != int64(-67) {
+	if gotFields["wifi"] != float64(-67) {
 		t.Fatalf("unexpected wifi field: %#v", gotFields["wifi"])
 	}
-	if gotFields["boot"] != int64(362) {
+	if gotFields["boot"] != float64(362) {
 		t.Fatalf("unexpected boot field: %#v", gotFields["boot"])
 	}
 }
@@ -132,6 +132,29 @@ func TestIsTimeoutError(t *testing.T) {
 	}
 	if isTimeoutError(errors.New("plain error")) {
 		t.Fatal("did not expect plain error to classify as timeout")
+	}
+}
+
+func TestNormalizeValueConvertsJSONNumbersToFloat64(t *testing.T) {
+	tests := []struct {
+		name  string
+		input any
+		want  float64
+	}{
+		{name: "integer-looking number", input: json.Number("42"), want: 42},
+		{name: "decimal number", input: json.Number("42.5"), want: 42.5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := normalizeValue(tt.input)
+			if !ok {
+				t.Fatal("expected value to be accepted")
+			}
+			if got != tt.want {
+				t.Fatalf("normalizeValue() = %#v, want %#v", got, tt.want)
+			}
+		})
 	}
 }
 

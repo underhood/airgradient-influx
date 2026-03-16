@@ -241,25 +241,24 @@ func splitPayload(deviceURL string, payload map[string]any) (map[string]string, 
 func normalizeValue(value any) (any, bool) {
 	switch typed := value.(type) {
 	case json.Number:
-		if strings.ContainsAny(typed.String(), ".eE") {
-			floatValue, err := typed.Float64()
-			if err != nil {
-				return nil, false
-			}
-			return floatValue, true
-		}
-
-		intValue, err := typed.Int64()
+		floatValue, err := typed.Float64()
 		if err != nil {
-			floatValue, floatErr := typed.Float64()
-			if floatErr != nil {
-				return nil, false
-			}
-			return floatValue, true
+			return nil, false
 		}
-
-		return intValue, true
-	case float64, int64, bool, string:
+		return floatValue, true
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case uint64:
+		return float64(typed), true
+	case uint:
+		return float64(typed), true
+	case bool, string:
 		return typed, true
 	case nil:
 		return nil, false
