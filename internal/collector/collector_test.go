@@ -1,0 +1,178 @@
+package collector
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestBuildPointMapsFieldsAndTags(t *testing.T) {
+	timestamp := time.Date(2026, 3, 16, 18, 0, 0, 0, time.UTC)
+	payload := map[string]any{
+		"pm02":     json.Number("7.67"),
+		"wifi":     json.Number("-67"),
+		"serialno": "a123aaac4",
+		"firmware": "3.6.2",
+		"model":    "O-1PST",
+		"boot":     json.Number("362"),
+	}
+
+	tags, fields, err := splitPayload("http://192.168.1.138/measures/current", payload)
+	if err != nil {
+		t.Fatalf("splitPayload returned error: %v", err)
+	}
+
+	point, err := buildPoint("airgradient_open_air", timestamp, tags, fields)
+	if err != nil {
+		t.Fatalf("buildPoint returned error: %v", err)
+	}
+
+	if got := point.Name(); got != "airgradient_open_air" {
+		t.Fatalf("unexpected measurement name: %s", got)
+	}
+
+	gotTags := map[string]string{}
+	for _, tag := range point.TagList() {
+		gotTags[tag.Key] = tag.Value
+	}
+
+	gotFields := map[string]any{}
+	for _, field := range point.FieldList() {
+		gotFields[field.Key] = field.Value
+	}
+
+	if gotTags["device_host"] != "192.168.1.138" {
+		t.Fatalf("unexpected device_host tag: %#v", gotTags["device_host"])
+	}
+	if gotTags["device_url"] != "http://192.168.1.138/measures/current" {
+		t.Fatalf("unexpected device_url tag: %#v", gotTags["device_url"])
+	}
+	if gotTags["serialno"] != "a123aaac4" {
+		t.Fatalf("unexpected serialno tag: %#v", gotTags["serialno"])
+	}
+	if gotTags["firmware"] != "3.6.2" {
+		t.Fatalf("unexpected firmware tag: %#v", gotTags["firmware"])
+	}
+	if gotTags["model"] != "O-1PST" {
+		t.Fatalf("unexpected model tag: %#v", gotTags["model"])
+	}
+	if gotFields["pm02"] != float64(7.67) {
+		t.Fatalf("unexpected pm02 field: %#v", gotFields["pm02"])
+	}
+	if gotFields["wifi"] != int64(-67) {
+		t.Fatalf("unexpected wifi field: %#v", gotFields["wifi"])
+	}
+	if gotFields["boot"] != int64(362) {
+		t.Fatalf("unexpected boot field: %#v", gotFields["boot"])
+	}
+}
+
+func TestSplitPayloadRejectsEmptyFieldSet(t *testing.T) {
+	payload := map[string]any{
+		"serialno": "a123aaac4",
+		"firmware": "3.6.2",
+		"model":    "O-1PST",
+	}
+
+	if _, _, err := splitPayload("http://device/measures/current", payload); err == nil {
+		t.Fatal("expected error for payload without fields")
+	}
+}
+
+func TestBuildPointRejectsEmptyFieldSet(t *testing.T) {
+	if _, err := buildPoint("airgradient_open_air", time.Now(), map[string]string{"device_url": "http://device"}, nil); err == nil {
+		t.Fatal("expected error for payload without fields")
+	}
+}
+
+func TestStatsSnapshotAggregatesPerDevice(t *testing.T) {
+	stats := newStatsCollector()
+
+	stats.recordSuccess("http://device-a/measures/current", 100*time.Millisecond)
+	stats.recordSuccess("http://device-a/measures/current", 300*time.Millisecond)
+	stats.recordFailure("http://device-a/measures/current", 1500*time.Millisecond, timeoutError{})
+	stats.recordFailure("http://device-a/measures/current", 10*time.Millisecond, errors.New("decode failed"))
+
+	snapshots := stats.snapshot()
+	if len(snapshots) != 1 {
+		t.Fatalf("expected 1 snapshot, got %d", len(snapshots))
+	}
+
+	snapshot := snapshots[0]
+	if snapshot.Attempts != 4 {
+		t.Fatalf("unexpected attempts: %d", snapshot.Attempts)
+	}
+	if snapshot.Successes != 2 {
+		t.Fatalf("unexpected successes: %d", snapshot.Successes)
+	}
+	if snapshot.Timeouts != 1 {
+		t.Fatalf("unexpected timeouts: %d", snapshot.Timeouts)
+	}
+	if snapshot.Errors != 1 {
+		t.Fatalf("unexpected errors: %d", snapshot.Errors)
+	}
+	if snapshot.AverageResponse != 200*time.Millisecond {
+		t.Fatalf("unexpected average response: %s", snapshot.AverageResponse)
+	}
+	if snapshot.MinResponse != 100*time.Millisecond {
+		t.Fatalf("unexpected min response: %s", snapshot.MinResponse)
+	}
+	if snapshot.MaxResponse != 300*time.Millisecond {
+		t.Fatalf("unexpected max response: %s", snapshot.MaxResponse)
+	}
+	if snapshot.LastError != "decode failed" {
+		t.Fatalf("unexpected last error: %q", snapshot.LastError)
+	}
+}
+
+func TestIsTimeoutError(t *testing.T) {
+	if !isTimeoutError(timeoutError{}) {
+		t.Fatal("expected timeoutError to classify as timeout")
+	}
+	if isTimeoutError(errors.New("plain error")) {
+		t.Fatal("did not expect plain error to classify as timeout")
+	}
+}
+
+func TestAdvancePollTime(t *testing.T) {
+	base := time.Date(2026, 3, 16, 18, 0, 0, 0, time.UTC)
+	interval := 2 * time.Second
+
+	tests := []struct {
+		name string
+		now  time.Time
+		want time.Time
+	}{
+		{
+			name: "normal next slot",
+			now:  base.Add(1500 * time.Millisecond),
+			want: base.Add(2 * time.Second),
+		},
+		{
+			name: "skip missed slot after overrun",
+			now:  base.Add(2500 * time.Millisecond),
+			want: base.Add(4 * time.Second),
+		},
+		{
+			name: "skip multiple missed slots",
+			now:  base.Add(6500 * time.Millisecond),
+			want: base.Add(8 * time.Second),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := advancePollTime(base, interval, tt.now)
+			if !got.Equal(tt.want) {
+				t.Fatalf("advancePollTime() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
