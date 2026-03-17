@@ -44,7 +44,7 @@ func main() {
 		"log_only", *logOnly,
 		"poll_interval", cfg.PollInterval,
 		"http_timeout", cfg.HTTPTimeout,
-		"measurement", cfg.InfluxMeasurement,
+		"source", cfg.InfluxMeasurement,
 	)
 
 	if err := service.Run(ctx); err != nil {

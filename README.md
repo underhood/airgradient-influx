@@ -1,6 +1,6 @@
 # AirGradient Influx Collector
 
-This polls one or more AirGradient Open Air devices on the local network every second, reads `/measures/current`, and writes the measurements into InfluxDB.
+This polls one or more AirGradient Open Air devices on the local network, reads `/measures/current`, and writes the measurements into InfluxDB.
 
 ## Environment
 
@@ -9,12 +9,18 @@ This polls one or more AirGradient Open Air devices on the local network every s
 - `INFLUX_TOKEN`: InfluxDB API token
 - `INFLUX_ORG`: InfluxDB organization
 - `INFLUX_BUCKET`: InfluxDB bucket
-- `INFLUX_MEASUREMENT`: Optional, defaults to `airgradient_open_air`
+- `INFLUX_MEASUREMENT`: Optional source tag value, defaults to `airgradient_open_air`
 - `POLL_INTERVAL`: Optional, defaults to `1s`
 - `HTTP_TIMEOUT`: Optional, defaults to `900ms`
 - `INFLUX_WRITE_TIMEOUT`: Optional, defaults to `5s`
 
-`serialno`, `firmware`, and `model` are stored as tags. Numeric readings are stored as fields.
+`serialno`, `firmware`, and `model` are stored as tags. Numeric readings are written in a tall schema:
+
+- `_measurement`: the unit, for example `°C`, `%`, `ppm`, `µg/m³`, `/dL`
+- `_field`: always `value`
+- tags: include `metric`, `device_class`, `device_host`, `device_url`, and `source`
+
+This matches the Home Assistant-style unit-centric layout much more closely than a single wide measurement.
 
 ## Run locally
 

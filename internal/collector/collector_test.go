@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/influxdata/influxdb-client-go/v2/api/write"
 )
 
 func TestBuildPointMapsFieldsAndTags(t *testing.T) {
@@ -23,12 +25,14 @@ func TestBuildPointMapsFieldsAndTags(t *testing.T) {
 		t.Fatalf("splitPayload returned error: %v", err)
 	}
 
-	point, err := buildPoint("airgradient_open_air", timestamp, tags, fields)
+	points, err := buildPoints("airgradient_open_air", timestamp, tags, fields)
 	if err != nil {
-		t.Fatalf("buildPoint returned error: %v", err)
+		t.Fatalf("buildPoints returned error: %v", err)
 	}
 
-	if got := point.Name(); got != "airgradient_open_air" {
+	point := findPoint(t, points, "pm02")
+
+	if got := point.Name(); got != "µg/m³" {
 		t.Fatalf("unexpected measurement name: %s", got)
 	}
 
@@ -48,6 +52,15 @@ func TestBuildPointMapsFieldsAndTags(t *testing.T) {
 	if gotTags["device_url"] != "http://192.168.1.138/measures/current" {
 		t.Fatalf("unexpected device_url tag: %#v", gotTags["device_url"])
 	}
+	if gotTags["source"] != "airgradient_open_air" {
+		t.Fatalf("unexpected source tag: %#v", gotTags["source"])
+	}
+	if gotTags["metric"] != "pm02" {
+		t.Fatalf("unexpected metric tag: %#v", gotTags["metric"])
+	}
+	if gotTags["device_class"] != "pm25" {
+		t.Fatalf("unexpected device_class tag: %#v", gotTags["device_class"])
+	}
 	if gotTags["serialno"] != "a123aaac4" {
 		t.Fatalf("unexpected serialno tag: %#v", gotTags["serialno"])
 	}
@@ -57,14 +70,8 @@ func TestBuildPointMapsFieldsAndTags(t *testing.T) {
 	if gotTags["model"] != "O-1PST" {
 		t.Fatalf("unexpected model tag: %#v", gotTags["model"])
 	}
-	if gotFields["pm02"] != float64(7.67) {
-		t.Fatalf("unexpected pm02 field: %#v", gotFields["pm02"])
-	}
-	if gotFields["wifi"] != float64(-67) {
-		t.Fatalf("unexpected wifi field: %#v", gotFields["wifi"])
-	}
-	if gotFields["boot"] != float64(362) {
-		t.Fatalf("unexpected boot field: %#v", gotFields["boot"])
+	if gotFields["value"] != float64(7.67) {
+		t.Fatalf("unexpected value field: %#v", gotFields["value"])
 	}
 }
 
@@ -81,7 +88,7 @@ func TestSplitPayloadRejectsEmptyFieldSet(t *testing.T) {
 }
 
 func TestBuildPointRejectsEmptyFieldSet(t *testing.T) {
-	if _, err := buildPoint("airgradient_open_air", time.Now(), map[string]string{"device_url": "http://device"}, nil); err == nil {
+	if _, err := buildPoints("airgradient_open_air", time.Now(), map[string]string{"device_url": "http://device"}, nil); err == nil {
 		t.Fatal("expected error for payload without fields")
 	}
 }
@@ -158,6 +165,26 @@ func TestNormalizeValueConvertsJSONNumbersToFloat64(t *testing.T) {
 	}
 }
 
+func TestNormalizeMetricMetaAppendsKnownUnits(t *testing.T) {
+	tests := []struct {
+		input string
+		want  metricMeta
+	}{
+		{input: "pm02", want: metricMeta{Measurement: "µg/m³", DeviceClass: "pm25"}},
+		{input: "rhumCompensated", want: metricMeta{Measurement: "%", DeviceClass: "humidity"}},
+		{input: "wifi", want: metricMeta{Measurement: "dBm", DeviceClass: "signal_strength"}},
+		{input: "unknownMetric", want: metricMeta{Measurement: "value"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			if got := normalizeMetricMeta(tt.input); got != tt.want {
+				t.Fatalf("normalizeMetricMeta() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAdvancePollTime(t *testing.T) {
 	base := time.Date(2026, 3, 16, 18, 0, 0, 0, time.UTC)
 	interval := 2 * time.Second
@@ -199,3 +226,18 @@ type timeoutError struct{}
 func (timeoutError) Error() string   { return "timeout" }
 func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
+
+func findPoint(t *testing.T, points []*write.Point, metric string) *write.Point {
+	t.Helper()
+
+	for _, point := range points {
+		for _, tag := range point.TagList() {
+			if tag.Key == "metric" && tag.Value == metric {
+				return point
+			}
+		}
+	}
+
+	t.Fatalf("point for metric %q not found", metric)
+	return nil
+}

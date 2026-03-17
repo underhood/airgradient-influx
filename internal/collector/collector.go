@@ -28,6 +28,39 @@ var tagKeys = map[string]struct{}{
 	"model":    {},
 }
 
+type metricMeta struct {
+	Measurement string
+	DeviceClass string
+}
+
+var metricMetaMap = map[string]metricMeta{
+	"pm01":            {Measurement: "µg/m³", DeviceClass: "pm1"},
+	"pm02":            {Measurement: "µg/m³", DeviceClass: "pm25"},
+	"pm10":            {Measurement: "µg/m³", DeviceClass: "pm10"},
+	"pm01Standard":    {Measurement: "µg/m³", DeviceClass: "pm1"},
+	"pm02Standard":    {Measurement: "µg/m³", DeviceClass: "pm25"},
+	"pm10Standard":    {Measurement: "µg/m³", DeviceClass: "pm10"},
+	"pm02Compensated": {Measurement: "µg/m³", DeviceClass: "pm25"},
+	"pm003Count":      {Measurement: "/dL", DeviceClass: "particle_count"},
+	"pm005Count":      {Measurement: "/dL", DeviceClass: "particle_count"},
+	"pm01Count":       {Measurement: "/dL", DeviceClass: "particle_count"},
+	"pm02Count":       {Measurement: "/dL", DeviceClass: "particle_count"},
+	"pm50Count":       {Measurement: "/dL", DeviceClass: "particle_count"},
+	"pm10Count":       {Measurement: "/dL", DeviceClass: "particle_count"},
+	"atmp":            {Measurement: "°C", DeviceClass: "temperature"},
+	"atmpCompensated": {Measurement: "°C", DeviceClass: "temperature"},
+	"rhum":            {Measurement: "%", DeviceClass: "humidity"},
+	"rhumCompensated": {Measurement: "%", DeviceClass: "humidity"},
+	"rco2":            {Measurement: "ppm", DeviceClass: "carbon_dioxide"},
+	"wifi":            {Measurement: "dBm", DeviceClass: "signal_strength"},
+	"tvocIndex":       {Measurement: "index", DeviceClass: "aqi"},
+	"noxIndex":        {Measurement: "index", DeviceClass: "aqi"},
+	"tvocRaw":         {Measurement: "raw", DeviceClass: "volatile_organic_compounds"},
+	"noxRaw":          {Measurement: "raw", DeviceClass: "aqi"},
+	"boot":            {Measurement: "count", DeviceClass: "diagnostic"},
+	"bootCount":       {Measurement: "count", DeviceClass: "diagnostic"},
+}
+
 type Service struct {
 	cfg        config.Config
 	logger     *slog.Logger
@@ -150,7 +183,7 @@ func (s *Service) pollAndWrite(ctx context.Context, deviceURL string) (time.Dura
 		return elapsed, nil
 	}
 
-	point, err := buildPoint(s.cfg.InfluxMeasurement, time.Now().UTC(), tags, fields)
+	points, err := buildPoints(s.cfg.InfluxMeasurement, time.Now().UTC(), tags, fields)
 	if err != nil {
 		s.stats.recordFailure(deviceURL, elapsed, err)
 		return elapsed, err
@@ -159,10 +192,12 @@ func (s *Service) pollAndWrite(ctx context.Context, deviceURL string) (time.Dura
 	writeCtx, cancel := context.WithTimeout(ctx, s.cfg.InfluxWriteTimeout)
 	defer cancel()
 
-	if err := s.writer.WritePoint(writeCtx, point); err != nil {
-		writeErr := fmt.Errorf("write to influx: %w", err)
-		s.stats.recordFailure(deviceURL, elapsed, writeErr)
-		return elapsed, writeErr
+	for _, point := range points {
+		if err := s.writer.WritePoint(writeCtx, point); err != nil {
+			writeErr := fmt.Errorf("write to influx: %w", err)
+			s.stats.recordFailure(deviceURL, elapsed, writeErr)
+			return elapsed, writeErr
+		}
 	}
 
 	s.stats.recordSuccess(deviceURL, elapsed)
@@ -197,12 +232,27 @@ func (s *Service) fetchMeasurements(ctx context.Context, deviceURL string) (map[
 	return payload, nil
 }
 
-func buildPoint(measurement string, ts time.Time, tags map[string]string, fields map[string]any) (*write.Point, error) {
+func buildPoints(source string, ts time.Time, tags map[string]string, fields map[string]any) ([]*write.Point, error) {
 	if len(fields) == 0 {
 		return nil, fmt.Errorf("point must contain at least one field")
 	}
 
-	return influxdb2.NewPoint(measurement, tags, fields, ts), nil
+	points := make([]*write.Point, 0, len(fields))
+	for metric, value := range fields {
+		meta := normalizeMetricMeta(metric)
+		pointTags := cloneTags(tags)
+		pointTags["metric"] = metric
+		pointTags["source"] = source
+		if meta.DeviceClass != "" {
+			pointTags["device_class"] = meta.DeviceClass
+		}
+
+		points = append(points, influxdb2.NewPoint(meta.Measurement, pointTags, map[string]any{
+			"value": value,
+		}, ts))
+	}
+
+	return points, nil
 }
 
 func splitPayload(deviceURL string, payload map[string]any) (map[string]string, map[string]any, error) {
@@ -265,6 +315,21 @@ func normalizeValue(value any) (any, bool) {
 	default:
 		return fmt.Sprintf("%v", typed), true
 	}
+}
+
+func normalizeMetricMeta(key string) metricMeta {
+	if meta, ok := metricMetaMap[key]; ok {
+		return meta
+	}
+	return metricMeta{Measurement: "value"}
+}
+
+func cloneTags(tags map[string]string) map[string]string {
+	cloned := make(map[string]string, len(tags))
+	for key, value := range tags {
+		cloned[key] = value
+	}
+	return cloned
 }
 
 type statsCollector struct {
